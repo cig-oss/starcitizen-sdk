@@ -535,6 +535,32 @@ async fn reconnect_backoff_grows() {
 }
 
 #[tokio::test]
+async fn reconnect_backoff_grows_for_a_listener_that_never_answers_the_probe() {
+    let mock = MockServer::builder()
+        .list_actions(ListActions::Hang)
+        .start()
+        .await;
+
+    let (_frame_rx, _status_rx, _channel_rx, _task) = spawn_against(&mock);
+    let calls = mock
+        .wait_for_list_actions_calls(3, Duration::from_secs(20))
+        .await;
+
+    // Each attempt waits RPC_TIMEOUT for the probe before it fails and the backoff starts.
+    let first = calls[1].duration_since(calls[0] + RPC_TIMEOUT);
+    let second = calls[2].duration_since(calls[1] + RPC_TIMEOUT);
+
+    assert!(
+        (Duration::from_millis(750)..Duration::from_millis(1450)).contains(&first),
+        "first backoff {first:?} outside the ~1 s rung"
+    );
+    assert!(
+        (Duration::from_millis(1550)..Duration::from_millis(2900)).contains(&second),
+        "second backoff {second:?} outside the ~2 s rung"
+    );
+}
+
+#[tokio::test]
 async fn a_launch_window_redials_within_two_seconds() {
     let mock = MockServer::builder()
         .fail_list_actions(tonic::Code::Unimplemented, "the game is still loading")
