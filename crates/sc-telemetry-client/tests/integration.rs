@@ -561,6 +561,34 @@ async fn reconnect_backoff_grows_for_a_listener_that_never_answers_the_probe() {
 }
 
 #[tokio::test]
+async fn reconnect_backoff_starts_over_after_a_session_that_stayed_connected() {
+    let session = Duration::from_millis(1200);
+    let mock = MockServer::builder()
+        .frames(sample_frames(3))
+        .interval(session / 2)
+        .abort()
+        .fail_list_actions(tonic::Code::Unavailable, "the game is still loading")
+        .start()
+        .await;
+
+    let (_frame_rx, _status_rx, _channel_rx, _task) = spawn_against(&mock);
+    // One failed attempt first, so a backoff that did not start over would be the ~2 s rung.
+    mock.wait_for_list_actions_calls(1, Duration::from_secs(5))
+        .await;
+    mock.reconfigure(|behaviour| behaviour.list_actions = ListActions::Ok(Vec::new()));
+
+    let calls = mock
+        .wait_for_list_actions_calls(3, Duration::from_secs(15))
+        .await;
+    let after_session = calls[2].duration_since(calls[1] + session);
+
+    assert!(
+        (Duration::from_millis(750)..Duration::from_millis(1450)).contains(&after_session),
+        "backoff after a {session:?} session was {after_session:?}, outside the ~1 s rung"
+    );
+}
+
+#[tokio::test]
 async fn a_launch_window_redials_within_two_seconds() {
     let mock = MockServer::builder()
         .fail_list_actions(tonic::Code::Unimplemented, "the game is still loading")
