@@ -36,7 +36,7 @@ use sc_telemetry_proto::v1::TelemetryStreamResponse;
 pub mod extract;
 mod format;
 
-pub use format::{digest, fixed_point, format, short, Surface, NO_DATA};
+pub use format::{digest, fixed_point, format, format_into, short, Surface, NO_DATA};
 
 /// Reads one field out of a decoded frame. `None` means "no data", never zero.
 pub type Accessor = for<'a> fn(&'a TelemetryStreamResponse) -> Option<Value<'a>>;

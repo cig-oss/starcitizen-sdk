@@ -106,11 +106,13 @@ struct JsFieldReading<'a> {
 /// Appends a JSON object with the reading of each catalog field that has data in the frame.
 /// The keys are the field ids, in catalog order.
 pub fn write_readings(out: &mut Vec<u8>, frame: &TelemetryStreamResponse) -> serde_json::Result<()> {
+    let mut text = String::new();
     out.push(b'{');
     let mut separator: &[u8] = b"\"";
     for def in FIELDS {
         let Some(value) = def.read(frame) else { continue };
-        let text = sc_field_catalog::format(def, value, Surface::Title);
+        text.clear();
+        sc_field_catalog::format_into(&mut text, def, value, Surface::Title);
         out.extend_from_slice(separator);
         out.extend_from_slice(def.id.as_bytes()); // an id needs no escaping: a test checks it
         out.extend_from_slice(b"\":");
