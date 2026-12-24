@@ -4,8 +4,6 @@
 
 //! Field catalog definitions and per-frame field readings, as the frontend receives them.
 
-use std::collections::HashMap;
-
 use sc_field_catalog::{FieldDef, Kind, Limits, Surface, Value, FIELDS};
 use serde::Serialize;
 
@@ -85,41 +83,90 @@ pub fn definitions() -> Vec<JsFieldDef> {
 }
 
 /// One catalog field in one frame. A field with no data in the frame has no reading.
-#[derive(Serialize, Clone)]
-pub struct JsFieldReading {
+///
+/// [`write_reading`] writes it as JSON. A test compares that text with serde's.
+#[cfg_attr(test, derive(Serialize))]
+struct JsFieldReading<'a> {
     /// The catalog text with its unit, for example "1,250 m" or "ON".
-    pub text: String,
+    text: &'a str,
     /// `text` without the unit, for a layout that shows the unit apart.
-    pub bare: String,
+    bare: &'a str,
     /// The unit at the end of `text`. None when `text` has none, for example "170.0k".
-    pub unit: Option<String>,
+    unit: Option<&'a str>,
     /// The number in display units. None for text, enums, bools and sentinels such as "—".
-    pub value: Option<f64>,
+    value: Option<f64>,
     /// The maximum of a gauge field, in the same units as `value`.
-    pub max: Option<f64>,
+    max: Option<f64>,
     /// Bool and availability fields: true when on.
-    pub on: Option<bool>,
+    on: Option<bool>,
     /// "warning", "danger" or "critical" when `value` is at or past a `low` or `high` limit.
-    pub level: Option<&'static str>,
+    level: Option<&'static str>,
 }
 
-pub type JsFieldReadings = HashMap<&'static str, JsFieldReading>;
-
-pub fn readings(frame: &TelemetryStreamResponse) -> JsFieldReadings {
-    FIELDS
-        .iter()
-        .filter_map(|def| Some((def.id, reading(def, def.read(frame)?))))
-        .collect()
+/// Appends a JSON object with the reading of each catalog field that has data in the frame.
+/// The keys are the field ids, in catalog order.
+pub fn write_readings(out: &mut Vec<u8>, frame: &TelemetryStreamResponse) -> serde_json::Result<()> {
+    out.push(b'{');
+    let mut separator: &[u8] = b"\"";
+    for def in FIELDS {
+        let Some(value) = def.read(frame) else { continue };
+        let text = sc_field_catalog::format(def, value, Surface::Title);
+        out.extend_from_slice(separator);
+        out.extend_from_slice(def.id.as_bytes()); // an id needs no escaping: a test checks it
+        out.extend_from_slice(b"\":");
+        write_reading(out, &reading(def, value, &text))?;
+        separator = b",\"";
+    }
+    out.push(b'}');
+    Ok(())
 }
 
-fn reading(def: &FieldDef, value: Value<'_>) -> JsFieldReading {
-    let text = sc_field_catalog::format(def, value, Surface::Title);
+fn write_reading(out: &mut Vec<u8>, reading: &JsFieldReading<'_>) -> serde_json::Result<()> {
+    out.extend_from_slice(b"{\"text\":");
+    write_str(out, reading.text)?;
+    out.extend_from_slice(b",\"bare\":");
+    write_str(out, reading.bare)?;
+    out.extend_from_slice(b",\"unit\":");
+    match reading.unit {
+        Some(unit) => write_str(out, unit)?,
+        None => out.extend_from_slice(b"null"),
+    }
+    out.extend_from_slice(b",\"value\":");
+    serde_json::to_writer(&mut *out, &reading.value)?;
+    out.extend_from_slice(b",\"max\":");
+    serde_json::to_writer(&mut *out, &reading.max)?;
+    out.extend_from_slice(match reading.on {
+        None => b",\"on\":null",
+        Some(true) => b",\"on\":true",
+        Some(false) => b",\"on\":false",
+    });
+    out.extend_from_slice(b",\"level\":");
+    match reading.level {
+        Some(level) => write_str(out, level)?,
+        None => out.extend_from_slice(b"null"),
+    }
+    out.push(b'}');
+    Ok(())
+}
+
+/// Copies plain text in one piece. serde_json writes text that needs escaping.
+fn write_str(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
+    if text.bytes().any(|b| b < b' ' || b == b'"' || b == b'\\') {
+        return serde_json::to_writer(out, text);
+    }
+    out.push(b'"');
+    out.extend_from_slice(text.as_bytes());
+    out.push(b'"');
+    Ok(())
+}
+
+/// `text` is the catalog text of `value` with its unit.
+fn reading<'a>(def: &FieldDef, value: Value<'_>, text: &'a str) -> JsFieldReading<'a> {
     let numeric = matches!(
         value,
         Value::F32(_) | Value::I32(_) | Value::U32(_) | Value::I64(_) | Value::Gauge { .. }
     );
-    let (bare, unit) = if numeric { split_unit(def, &text) } else { (text.as_str(), None) };
-    let (bare, unit) = (bare.to_string(), unit.map(str::to_string));
+    let (bare, unit) = if numeric { split_unit(def, text) } else { (text, None) };
     let (number, max, on) = match value {
         Value::F32(v) => (display_number(def, f64::from(v)), None, None),
         Value::I32(v) => (display_number(def, f64::from(v)), None, None),
@@ -199,9 +246,76 @@ mod tests {
         assert_eq!(definitions().len(), FIELDS.len());
     }
 
+    fn readings(frame: &TelemetryStreamResponse) -> serde_json::Value {
+        let mut json = Vec::new();
+        write_readings(&mut json, frame).expect("readings are always valid JSON");
+        serde_json::from_slice(&json).expect("the readings are valid JSON")
+    }
+
     #[test]
     fn an_empty_frame_has_no_readings() {
-        assert!(readings(&TelemetryStreamResponse::default()).is_empty());
+        assert_eq!(readings(&TelemetryStreamResponse::default()), serde_json::json!({}));
+    }
+
+    #[test]
+    fn the_readings_stand_in_catalog_order() {
+        let frame = TelemetryStreamResponse {
+            vehicle: Some(VehicleFrame {
+                state: Some(VehicleState {
+                    power: Some(VehiclePowerState::default()),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        let mut json = Vec::new();
+        write_readings(&mut json, &frame).unwrap();
+        let json = String::from_utf8(json).unwrap();
+        let places: Vec<_> = FIELDS
+            .iter()
+            .filter(|def| def.read(&frame).is_some())
+            .map(|def| json.find(&format!("\"{}\":{{", def.id)).expect("the field has a reading"))
+            .collect();
+        assert!(places.len() > 1);
+        assert!(places.is_sorted());
+    }
+
+    #[test]
+    fn a_reading_is_written_as_serde_writes_it() {
+        let numbers = [0.0, -0.0, 1.0, -137.25, 0.1, 1417.36, 1e-7, 1e9, f32::MAX, f32::NAN, f32::INFINITY];
+        let mut values: Vec<_> = numbers.map(Value::F32).to_vec();
+        values.extend(numbers.map(|current| Value::Gauge { current, max: 100.0 }));
+        values.extend([0, 1, -5, i32::MAX].map(Value::I32));
+        values.extend([0, 7, u32::MAX].map(Value::U32));
+        values.extend([0, 1_234_567, i64::MIN].map(Value::I64));
+        values.extend(["", "Aurora MR", "\"A\\B\"", "a\tb\nc\u{1}", "\u{7f} caf\u{e9} \u{1f680}"].map(Value::Str));
+        for on in [false, true] {
+            values.push(Value::Bool(on));
+            values.push(Value::Availability { enabled: true, active: on });
+            values.push(Value::Availability { enabled: false, active: on });
+        }
+        for def in FIELDS {
+            let states = (0..12).filter_map(|ordinal| Some(Value::enum_at(def.states()?, ordinal)));
+            for value in values.iter().copied().chain(states) {
+                let text = sc_field_catalog::format(def, value, Surface::Title);
+                let reading = reading(def, value, &text);
+                let mut json = Vec::new();
+                write_reading(&mut json, &reading).unwrap();
+                assert_eq!(
+                    String::from_utf8(json).unwrap(),
+                    serde_json::to_string(&reading).unwrap(),
+                    "`{}` with {value:?}",
+                    def.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_id_needs_no_escaping() {
+        for def in FIELDS {
+            assert_eq!(serde_json::to_string(def.id).unwrap(), format!("\"{}\"", def.id));
+        }
     }
 
     #[test]
@@ -216,9 +330,9 @@ mod tests {
             ..Default::default()
         };
         let shields = &readings(&frame)["pwr_shields"];
-        assert_eq!(shields.text, "ON");
-        assert_eq!(shields.on, Some(true));
-        assert_eq!(shields.value, None);
+        assert_eq!(shields["text"], "ON");
+        assert_eq!(shields["on"], true);
+        assert!(shields["value"].is_null());
     }
 
     #[test]

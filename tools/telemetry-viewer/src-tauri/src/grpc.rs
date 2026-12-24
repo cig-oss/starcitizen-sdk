@@ -13,7 +13,7 @@ use sc_telemetry_client::{ContractLatch, Link, Passphrase};
 
 use crate::proto::game_telemetry_service_client::GameTelemetryServiceClient;
 use crate::proto::{TelemetryStreamRequest, TriggerGameActionRequest};
-use crate::types::{JsRpcError, JsTelemetryFrame, JsTriggerResult, JsTriggerableAction};
+use crate::types::{frame_json, JsRpcError, JsTriggerResult, JsTriggerableAction};
 
 type TelemetryClient = GameTelemetryServiceClient<Link>;
 
@@ -62,10 +62,10 @@ impl GrpcClient {
 
 pub type SharedGrpcClient = Arc<Mutex<GrpcClient>>;
 
-/// Holds only the newest frame. Don't push frames with `app.emit()`: it starves WebView2 rendering.
-pub type LatestFrame = Arc<std::sync::Mutex<Option<JsTelemetryFrame>>>;
+/// Holds only the newest frame, as JSON. Don't push frames with `app.emit()`: it starves WebView2 rendering.
+pub type LatestFrame = Arc<std::sync::Mutex<Option<String>>>;
 
-pub fn lock_frame(latest_frame: &LatestFrame) -> MutexGuard<'_, Option<JsTelemetryFrame>> {
+pub fn lock_frame(latest_frame: &LatestFrame) -> MutexGuard<'_, Option<String>> {
     // Every write replaces the whole frame, so a poisoned lock still holds a valid value.
     latest_frame.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -143,6 +143,7 @@ async fn stream_task(
     };
 
     let mut frame_count: u64 = 0;
+    let mut capacity = 0;
     // One latch per stream, so that a reconnect starts without a contract.
     let mut contracts = ContractLatch::default();
 
@@ -158,8 +159,16 @@ async fn stream_task(
                     Ok(Some(frame)) => {
                         frame_count += 1;
                         contracts.absorb(&frame);
-                        let frame = JsTelemetryFrame::from_response(frame, contracts.current());
-                        *lock_frame(&latest_frame) = Some(frame);
+                        let json = match frame_json(frame, contracts.current(), capacity) {
+                            Ok(json) => json,
+                            Err(e) => {
+                                eprintln!("[grpc] Skipped frame {}: {}", frame_count, e);
+                                continue;
+                            }
+                        };
+                        // Frames differ little in length, so the next one rarely has to grow its buffer.
+                        capacity = json.len() + 512;
+                        *lock_frame(&latest_frame) = Some(json);
 
                         if frame_count <= 3 || frame_count.is_multiple_of(1000) {
                             eprintln!("[grpc] Stored frame {}", frame_count);

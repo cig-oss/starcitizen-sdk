@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use sc_telemetry_client::TrackedContract;
 
-use crate::catalog::JsFieldReadings;
+use crate::catalog::write_readings;
 use crate::proto;
 
 #[derive(Serialize, Clone, Default)]
@@ -1105,16 +1105,12 @@ pub struct JsTelemetryFrame {
     pub force_feedback: JsForceFeedbackFrame,
     pub turret: JsTurretFrame,
     pub game: JsGameFrame,
-    /// A reading for each catalog field that has data in this frame, by field id.
-    pub fields: JsFieldReadings,
 }
 
 impl JsTelemetryFrame {
     /// `tracked` is the contract that a `ContractLatch` keeps after it absorbs this frame.
     pub fn from_response(v: proto::TelemetryStreamResponse, tracked: Option<&TrackedContract>) -> Self {
-        let fields = crate::catalog::readings(&v);
         let mut frame = Self {
-            fields,
             header: v.header.map(Into::into).unwrap_or_default(),
             has_actor: v.actor.is_some(),
             actor: v.actor.map(Into::into).unwrap_or_default(),
@@ -1127,5 +1123,52 @@ impl JsTelemetryFrame {
         };
         frame.actor.state.tracked_contract = tracked.map(Into::into);
         frame
+    }
+}
+
+/// The JSON that the frontend receives for one frame: a [`JsTelemetryFrame`], and as its last key
+/// `fields`, with a reading for each catalog field that has data in this frame, by field id.
+///
+/// `capacity` is the expected length. `tracked` is as in [`JsTelemetryFrame::from_response`].
+pub fn frame_json(
+    v: proto::TelemetryStreamResponse,
+    tracked: Option<&TrackedContract>,
+    capacity: usize,
+) -> serde_json::Result<String> {
+    // The readings borrow the frame and the conversion consumes it, so the readings come first.
+    let mut fields = Vec::with_capacity(capacity);
+    write_readings(&mut fields, &v)?;
+
+    let mut json = Vec::with_capacity(capacity);
+    serde_json::to_writer(&mut json, &JsTelemetryFrame::from_response(v, tracked))?;
+    json.pop(); // the closing brace
+    json.extend_from_slice(b",\"fields\":");
+    json.extend_from_slice(&fields);
+    json.push(b'}');
+    String::from_utf8(json).map_err(serde::ser::Error::custom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_ends_with_its_fields() {
+        let frame = proto::TelemetryStreamResponse {
+            header: Some(proto::FrameHeader { sequence: 7, ..Default::default() }),
+            vehicle: Some(proto::VehicleFrame {
+                state: Some(proto::VehicleState {
+                    power: Some(proto::VehiclePowerState { shield_generators: true, ..Default::default() }),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        let mut expected = serde_json::to_value(JsTelemetryFrame::from_response(frame.clone(), None)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&frame_json(frame, None, 0).unwrap()).unwrap();
+        assert_eq!(json["header"]["sequence"], 7);
+        assert_eq!(json["fields"]["pwr_shields"]["text"], "ON");
+        expected["fields"] = json["fields"].clone();
+        assert_eq!(json, expected);
     }
 }
