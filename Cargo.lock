@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "sc-field-catalog"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sc-telemetry-proto",
  "serde",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sc-field-catalog",
  "sc-telemetry-mock",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-mock"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "http",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prost",
  "tonic",

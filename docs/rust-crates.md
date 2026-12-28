@@ -18,18 +18,18 @@ Most clients need `sc-telemetry-client` and `sc-field-catalog`, and
 The crates are not on crates.io. Use them as git dependencies.
 
 Pin the dependency to the tag of the SDK release that matches your game
-version. The tag is `sc-` and the game version, for example `sc-5.0.0`
-for Star Citizen Alpha 5.0.0. Use the same tag for all the SDK crates.
+version. For example, `sc-5.0.5` is for Star Citizen Alpha 5.0.0. Use the
+same tag for all the SDK crates.
 In your `Cargo.toml`:
 
 ```toml
 [dependencies]
-sc-telemetry-client = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.0" }
-sc-field-catalog = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.0" }
+sc-telemetry-client = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.5" }
+sc-field-catalog = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.5" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
-sc-telemetry-mock = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.0" }
+sc-telemetry-mock = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.5" }
 ```
 
 Prerequisites:

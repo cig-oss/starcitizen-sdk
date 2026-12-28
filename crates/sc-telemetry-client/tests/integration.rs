@@ -535,6 +535,60 @@ async fn reconnect_backoff_grows() {
 }
 
 #[tokio::test]
+async fn reconnect_backoff_grows_for_a_listener_that_never_answers_the_probe() {
+    let mock = MockServer::builder()
+        .list_actions(ListActions::Hang)
+        .start()
+        .await;
+
+    let (_frame_rx, _status_rx, _channel_rx, _task) = spawn_against(&mock);
+    let calls = mock
+        .wait_for_list_actions_calls(3, Duration::from_secs(20))
+        .await;
+
+    // Each attempt waits RPC_TIMEOUT for the probe before it fails and the backoff starts.
+    let first = calls[1].duration_since(calls[0] + RPC_TIMEOUT);
+    let second = calls[2].duration_since(calls[1] + RPC_TIMEOUT);
+
+    assert!(
+        (Duration::from_millis(750)..Duration::from_millis(1450)).contains(&first),
+        "first backoff {first:?} outside the ~1 s rung"
+    );
+    assert!(
+        (Duration::from_millis(1550)..Duration::from_millis(2900)).contains(&second),
+        "second backoff {second:?} outside the ~2 s rung"
+    );
+}
+
+#[tokio::test]
+async fn reconnect_backoff_starts_over_after_a_session_that_stayed_connected() {
+    let session = Duration::from_millis(1200);
+    let mock = MockServer::builder()
+        .frames(sample_frames(3))
+        .interval(session / 2)
+        .abort()
+        .fail_list_actions(tonic::Code::Unavailable, "the game is still loading")
+        .start()
+        .await;
+
+    let (_frame_rx, _status_rx, _channel_rx, _task) = spawn_against(&mock);
+    // One failed attempt first, so a backoff that did not start over would be the ~2 s rung.
+    mock.wait_for_list_actions_calls(1, Duration::from_secs(5))
+        .await;
+    mock.reconfigure(|behaviour| behaviour.list_actions = ListActions::Ok(Vec::new()));
+
+    let calls = mock
+        .wait_for_list_actions_calls(3, Duration::from_secs(15))
+        .await;
+    let after_session = calls[2].duration_since(calls[1] + session);
+
+    assert!(
+        (Duration::from_millis(750)..Duration::from_millis(1450)).contains(&after_session),
+        "backoff after a {session:?} session was {after_session:?}, outside the ~1 s rung"
+    );
+}
+
+#[tokio::test]
 async fn a_launch_window_redials_within_two_seconds() {
     let mock = MockServer::builder()
         .fail_list_actions(tonic::Code::Unimplemented, "the game is still loading")
@@ -677,6 +731,43 @@ async fn connecting_to_a_closed_port_fails_promptly() {
         matches!(error, ClientError::Connect { .. }),
         "expected a connect error, got {error:?}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_open_link_has_keepalive_on() {
+    const ESTABLISHED: &str = "01";
+    const KEEPALIVE_TIMER: &str = "02";
+    const TICKS_PER_SECOND: u64 = 100;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let _link = connect(&addr.to_string(), None).await.expect("connects");
+
+    let remote = format!("0100007F:{:04X}", addr.port());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let sockets = std::fs::read_to_string("/proc/net/tcp").expect("the socket table");
+        let timer = sockets.lines().find_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            // An earlier test's closing link can hold the same port.
+            let open = fields.get(2..4) == Some(&[remote.as_str(), ESTABLISHED]);
+            open.then(|| fields[5].to_owned())
+        });
+        if let Some((KEEPALIVE_TIMER, left)) = timer.as_deref().and_then(|t| t.split_once(':')) {
+            let ticks = u64::from_str_radix(left, 16).expect("hexadecimal ticks");
+            assert!(
+                ticks <= 10 * TICKS_PER_SECOND,
+                "the first probe is {ticks} ticks away"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no keepalive timer on the link, got {timer:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]

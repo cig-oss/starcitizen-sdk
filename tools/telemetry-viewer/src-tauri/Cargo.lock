@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "sc-field-catalog"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sc-telemetry-proto",
  "serde",
@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sc-telemetry-proto",
  "thiserror 2.0.18",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "sc-telemetry-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prost",
  "tonic",
@@ -3659,7 +3659,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-viewer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "log",
  "sc-field-catalog",

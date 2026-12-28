@@ -1,10 +1,25 @@
 # Star Citizen SDK
 
-The Star Citizen SDK contains tools and schemas to build applications
-that read live telemetry from your own Star Citizen game client.
+The Star Citizen SDK is the official software development kit for
+[Star Citizen](https://robertsspaceindustries.com), the space game by
+Cloud Imperium Games. It contains tools and schemas to build applications
+that read live telemetry from your own Star Citizen game client, for
+example dashboards, cockpit displays and Stream Deck keys.
 
 Each SDK release matches one game version. See
 [SDK_VERSION.md](SDK_VERSION.md) for the game version of this release.
+
+## Join the project
+
+Players and developers are welcome to build with the SDK and to take
+part in the project:
+
+- To learn about the game, play it and join the community, go to the
+  official site: [robertsspaceindustries.com](https://robertsspaceindustries.com).
+- For developer resources, go to the developer site:
+  [developers.robertsspaceindustries.com](https://developers.robertsspaceindustries.com).
+- To report a problem with the SDK or suggest a change, open an issue in
+  this repository. To contribute code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Contents
 

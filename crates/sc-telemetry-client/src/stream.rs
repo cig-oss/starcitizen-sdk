@@ -231,7 +231,8 @@ pub struct Dial {
 /// Starts the game task on the current tokio runtime and returns its handle.
 ///
 /// The task connects, fetches the allowlist, streams frames and publishes them on `senders`.
-/// After a session ends, it reconnects with backoff. When the game rejects the passphrase, it sets
+/// After a session ends, it reconnects with backoff. A link that goes silent because the game's
+/// computer is gone ends through TCP keepalive. When the game rejects the passphrase, it sets
 /// [`ConnectionStatus::Unauthenticated`] and stops dialling: abort it and spawn a new task with
 /// another passphrase. Dropping the returned [`GameTask`] does not stop the task.
 /// Panics when called outside a tokio runtime.
@@ -259,10 +260,10 @@ async fn run(dial: Dial, senders: Senders, reconnect: Arc<Notify>) {
     loop {
         senders.status.send_replace(ConnectionStatus::Connecting);
 
-        let started = Instant::now();
+        let mut connected_at = None;
         let outcome = {
             let _published = PublishedSession(&senders);
-            session(&addr, passphrase.as_ref(), &senders).await
+            session(&addr, passphrase.as_ref(), &senders, &mut connected_at).await
         };
 
         match outcome {
@@ -288,7 +289,8 @@ async fn run(dial: Dial, senders: Senders, reconnect: Arc<Notify>) {
             }
         }
 
-        if started.elapsed() >= MIN_SESSION_FOR_BACKOFF_RESET {
+        // A failed dial or probe can also take this long, so count only the time connected.
+        if connected_at.is_some_and(|at| at.elapsed() >= MIN_SESSION_FOR_BACKOFF_RESET) {
             attempt = 0;
         }
 
@@ -332,6 +334,7 @@ async fn session(
     addr: &str,
     passphrase: Option<&Passphrase>,
     senders: &Senders,
+    connected_at: &mut Option<Instant>,
 ) -> Result<(), ClientError> {
     let channel = conn::connect(addr, passphrase).await?;
 
@@ -342,6 +345,7 @@ async fn session(
     senders.actions.send_replace(Some(Arc::from(actions)));
     senders.channel.send_replace(Some(channel.clone()));
     senders.status.send_replace(ConnectionStatus::Connected);
+    *connected_at = Some(Instant::now());
 
     pump_frames(channel, senders).await
 }
