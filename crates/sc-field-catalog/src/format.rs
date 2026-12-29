@@ -5,6 +5,8 @@
 //! Display formatting. Rule order is load-bearing: sentinel, transform, deadband, summarize, precision.
 //! A key then swaps a word for its `short` form.
 
+use std::fmt::Write as _;
+
 use crate::{CompactStyle, FieldDef, Kind, Summarize, Value};
 
 /// The text for a value that cannot be shown: a non-finite number, or an empty string on a field
@@ -47,13 +49,21 @@ impl Surface {
 /// [`Surface::Title`] show the unit.
 #[must_use]
 pub fn format(def: &FieldDef, value: Value<'_>, surface: Surface) -> String {
-    let text = full(def, value, surface);
+    let mut out = String::new();
+    format_into(&mut out, def, value, surface);
+    out
+}
+
+/// Appends the text of [`format()`] to `out`. Use it with one buffer to format many values.
+pub fn format_into(out: &mut String, def: &FieldDef, value: Value<'_>, surface: Surface) {
+    let start = out.len();
+    full(out, def, value, surface);
     if surface.compact() {
-        if let Some(short) = lookup(def.short, &text) {
-            return short.to_string();
+        if let Some(short) = lookup(def.short, &out[start..]) {
+            out.truncate(start);
+            out.push_str(short);
         }
     }
-    text
 }
 
 fn lookup(table: &[(&str, &'static str)], word: &str) -> Option<&'static str> {
@@ -63,46 +73,50 @@ fn lookup(table: &[(&str, &'static str)], word: &str) -> Option<&'static str> {
         .map(|(_, to)| *to)
 }
 
-fn full(def: &FieldDef, value: Value<'_>, surface: Surface) -> String {
+fn full(out: &mut String, def: &FieldDef, value: Value<'_>, surface: Surface) {
     match value {
-        Value::F32(v) => numeric(def, f64::from(v), surface),
-        Value::I32(v) => numeric(def, f64::from(v), surface),
-        Value::U32(v) => numeric(def, f64::from(v), surface),
+        Value::F32(v) => numeric(out, def, f64::from(v), surface),
+        Value::I32(v) => numeric(out, def, f64::from(v), surface),
+        Value::U32(v) => numeric(out, def, f64::from(v), surface),
         #[allow(clippy::cast_precision_loss)] // beyond 2^53 aUEC the display is the least of it
-        Value::I64(v) => numeric(def, v as f64, surface),
-        Value::Gauge { current, .. } => numeric(def, f64::from(current), surface),
+        Value::I64(v) => numeric(out, def, v as f64, surface),
+        Value::Gauge { current, .. } => numeric(out, def, f64::from(current), surface),
         Value::Bool(v) => {
             let word = on_off(v);
-            lookup(def.words, word).unwrap_or(word).to_string()
+            out.push_str(lookup(def.words, word).unwrap_or(word));
         }
         Value::Availability { enabled, active } => {
-            if enabled {
-                on_off(active).to_string()
-            } else {
-                "N/I".to_string()
-            }
+            out.push_str(if enabled { on_off(active) } else { "N/I" });
         }
         Value::Str(v) => {
             let trimmed = v.trim();
-            if trimmed.is_empty() {
-                def.zero_sentinel.unwrap_or(NO_DATA).to_string()
+            out.push_str(if trimmed.is_empty() {
+                def.zero_sentinel.unwrap_or(NO_DATA)
             } else {
-                trimmed.to_string()
-            }
+                trimmed
+            });
         }
         Value::Enum { ordinal, name } => {
             if let Some(word) = name.and_then(|name| lookup(def.words, name)) {
-                return word.to_string();
+                out.push_str(word);
+                return;
             }
             if ordinal == 0 {
                 if let Some(sentinel) = def.zero_sentinel {
-                    return sentinel.to_string();
+                    out.push_str(sentinel);
+                    return;
                 }
             }
             match name {
-                None => UNKNOWN.to_string(),
-                Some(UNSPECIFIED) => UNKNOWN.to_string(),
-                Some(name) => name.replace('_', " "),
+                None | Some(UNSPECIFIED) => out.push_str(UNKNOWN),
+                Some(name) => {
+                    for (i, word) in name.split('_').enumerate() {
+                        if i > 0 {
+                            out.push(' ');
+                        }
+                        out.push_str(word);
+                    }
+                }
             }
         }
     }
@@ -123,29 +137,32 @@ fn on_off(v: bool) -> &'static str {
     }
 }
 
-fn numeric(def: &FieldDef, raw: f64, surface: Surface) -> String {
+fn numeric(out: &mut String, def: &FieldDef, raw: f64, surface: Surface) {
     let compact = surface.compact().then_some(def.compact).flatten();
 
     if raw == 0.0 {
         if let Some(sentinel) = def.zero_sentinel {
-            return sentinel.to_string();
+            out.push_str(sentinel);
+            return;
         }
     }
     if let Some(sentinel) = def.sentinel {
-        if sentinel.also_non_finite && !raw.is_finite() {
-            return sentinel.render.to_string();
-        }
-        if sentinel.abs_ge.is_some_and(|limit| raw.abs() >= limit) {
-            return sentinel.render.to_string();
+        if (sentinel.also_non_finite && !raw.is_finite())
+            || sentinel.abs_ge.is_some_and(|limit| raw.abs() >= limit)
+        {
+            out.push_str(sentinel.render);
+            return;
         }
     }
     if !raw.is_finite() {
-        return NO_DATA.to_string();
+        out.push_str(NO_DATA);
+        return;
     }
     if let Some(last) = def.levels.len().checked_sub(1) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped first
         let index = raw.floor().clamp(0.0, last as f64) as usize;
-        return def.levels[index].to_string();
+        out.push_str(def.levels[index]);
+        return;
     }
 
     let mut value = raw;
@@ -158,7 +175,8 @@ fn numeric(def: &FieldDef, raw: f64, surface: Surface) -> String {
     }
 
     if compact.and_then(|c| c.style) == Some(CompactStyle::SiSuffix) {
-        return si_suffix(value);
+        si_suffix(out, value);
+        return;
     }
     let mut precision = compact
         .and_then(|c| c.precision)
@@ -166,8 +184,14 @@ fn numeric(def: &FieldDef, raw: f64, surface: Surface) -> String {
         .unwrap_or(0);
     let mut suffix = "";
     match def.summarize {
-        Some(Summarize::Duration) => return duration(value),
-        Some(Summarize::Distance) => return distance(value, surface.compact()),
+        Some(Summarize::Duration) => {
+            duration(out, value);
+            return;
+        }
+        Some(Summarize::Distance) => {
+            distance(out, value, surface.compact());
+            return;
+        }
         Some(Summarize::Scale {
             threshold,
             divisor,
@@ -184,7 +208,7 @@ fn numeric(def: &FieldDef, raw: f64, surface: Surface) -> String {
     }
 
     let group = def.kind == Kind::Count && suffix.is_empty();
-    let mut out = fixed(value, usize::from(precision), group);
+    fixed(out, value, usize::from(precision), group);
     out.push_str(suffix);
 
     if suffix.is_empty() && (surface.shows_unit() || def.unit == Some("%")) {
@@ -195,44 +219,47 @@ fn numeric(def: &FieldDef, raw: f64, surface: Surface) -> String {
             out.push_str(unit);
         }
     }
-    out
 }
 
-fn duration(seconds: f64) -> String {
+fn duration(out: &mut String, seconds: f64) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to zero first
     let total = seconds.ceil().max(0.0) as u64;
     let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
+    // Writing to a String cannot fail.
+    let _ = if hours > 0 {
+        write!(out, "{hours}:{minutes:02}:{seconds:02}")
     } else {
-        format!("{minutes}:{seconds:02}")
-    }
+        write!(out, "{minutes}:{seconds:02}")
+    };
 }
 
 // Picks the unit on the unrounded value, so 999,960 m reads `1000.0 km`.
-fn distance(metres: f64, compact: bool) -> String {
+fn distance(out: &mut String, metres: f64, compact: bool) {
     let metres = if metres > 0.0 { metres } else { 0.0 };
-    let (number, unit) = if metres >= 1e9 {
-        (to_fixed(metres / 1e9, 2), "Gm")
+    let (number, digits, unit) = if metres >= 1e9 {
+        (metres / 1e9, 2, "Gm")
     } else if metres >= 1e6 {
-        (to_fixed(metres / 1e6, 2), "Mm")
+        (metres / 1e6, 2, "Mm")
     } else if metres >= 1e3 {
-        (to_fixed(metres / 1e3, 1), "km")
+        (metres / 1e3, 1, "km")
     } else {
-        (to_fixed(metres, 0), "m")
+        (metres, 0, "m")
     };
-    let gap = if compact { "" } else { " " };
-    format!("{number}{gap}{unit}")
+    to_fixed(out, number, digits);
+    if !compact {
+        out.push(' ');
+    }
+    out.push_str(unit);
 }
 
 // JavaScript `toFixed` for a non-negative value: an exact tie rounds up, where Rust rounds to even.
-fn to_fixed(value: f64, digits: u8) -> String {
+fn to_fixed(out: &mut String, value: f64, digits: u8) {
     let value = if is_tie(value, digits) {
         value.next_up()
     } else {
         value
     };
-    format!("{value:.*}", usize::from(digits))
+    fixed(out, value, usize::from(digits), false);
 }
 
 // Whether `value · 2 · 10^digits` is an odd integer, read exactly from the bits.
@@ -259,7 +286,9 @@ pub fn fixed_point(value: f64, precision: u8, group: bool) -> String {
     if !value.is_finite() {
         return NO_DATA.to_string();
     }
-    fixed(value, usize::from(precision), group)
+    let mut out = String::new();
+    fixed(&mut out, value, usize::from(precision), group);
+    out
 }
 
 /// `1_234_567` → `1.23M`: three significant digits, or `precision` decimals. No suffix below 1000.
@@ -268,8 +297,10 @@ pub fn short(value: f64, precision: Option<u8>) -> String {
     if !value.is_finite() {
         return NO_DATA.to_string();
     }
+    let mut out = String::new();
     let Some(precision) = precision else {
-        return si_suffix(value);
+        si_suffix(&mut out, value);
+        return out;
     };
     const SUFFIXES: [&str; 5] = ["", "k", "M", "B", "T"];
     let mut magnitude = value.abs();
@@ -279,43 +310,101 @@ pub fn short(value: f64, precision: Option<u8>) -> String {
         step += 1;
     }
     let sign = if value < 0.0 { -1.0 } else { 1.0 };
-    let mut out = fixed(sign * magnitude, usize::from(precision), false);
+    fixed(&mut out, sign * magnitude, usize::from(precision), false);
     out.push_str(SUFFIXES[step]);
     out
 }
 
-fn fixed(value: f64, precision: usize, group: bool) -> String {
-    let mut out = format!("{value:.precision$}");
-    if out.starts_with('-') && out[1..].chars().all(|c| c == '0' || c == '.') {
-        out.remove(0);
-    }
-    if !group {
-        return out;
-    }
-
-    let (sign, digits) = match out.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", out.as_str()),
+// Appends `value` with `precision` decimals. A value that rounds to zero has no minus sign.
+fn fixed(out: &mut String, value: f64, precision: usize, group: bool) {
+    let Some(scaled) = scaled(value, precision) else {
+        return fixed_std(out, value, precision, group);
     };
+    if value < 0.0 && scaled != 0 {
+        out.push('-');
+    }
+    push_scaled(out, scaled, precision, group);
+}
+
+// `|value| · 10^precision` as a whole number, rounded exactly, half to even as `format!` rounds.
+// `None` for more than 3 decimals, and for 2^52 and above, infinity and NaN.
+fn scaled(value: f64, precision: usize) -> Option<u64> {
+    const POWERS: [u64; 4] = [1, 10, 100, 1000];
+    let power = *POWERS.get(precision)?;
+    let bits = value.to_bits();
+    let biased = (bits >> 52) & 0x7ff;
+    if biased >= 1075 {
+        return None;
+    }
+    // From here on `|value|` is `mantissa / 2^shift`, with a shift of 1 or more.
+    let shift = 1075 - biased;
+    if biased == 0 || shift >= 64 {
+        return Some(0); // below 2^-11, which is less than half of the third decimal
+    }
+    // 53 bits times at most 1000 stay below 2^63.
+    let product = ((bits & ((1 << 52) - 1)) | (1 << 52)) * power;
+    let (whole, rest, half) = (
+        product >> shift,
+        product & ((1 << shift) - 1),
+        1 << (shift - 1),
+    );
+    let up = rest > half || (rest == half && whole % 2 == 1);
+    Some(whole + u64::from(up))
+}
+
+// Appends `scaled / 10^precision`, digit by digit from the right.
+fn push_scaled(out: &mut String, scaled: u64, precision: usize, group: bool) {
+    let mut buffer = [0u8; 32]; // 20 digits, 6 commas and a point at most
+    let mut start = buffer.len();
+    let mut put = |byte: u8| {
+        start -= 1;
+        buffer[start] = byte;
+    };
+    let mut rest = scaled;
+    let mut place = 0;
+    while place <= precision || rest > 0 {
+        if place == precision && precision > 0 {
+            put(b'.');
+        }
+        if group && place > precision && (place - precision).is_multiple_of(3) {
+            put(b',');
+        }
+        put(b'0' + (rest % 10) as u8);
+        rest /= 10;
+        place += 1;
+    }
+    out.push_str(std::str::from_utf8(&buffer[start..]).expect("only ASCII was put in"));
+}
+
+// The same text through `format!`, for the values that `scaled` leaves out.
+fn fixed_std(out: &mut String, value: f64, precision: usize, group: bool) {
+    let text = format!("{value:.precision$}");
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => ("", rest),
+        Some(rest) => ("-", rest),
+        None => ("", text.as_str()),
+    };
+    out.push_str(sign);
+    if !group {
+        out.push_str(digits);
+        return;
+    }
     let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3 + 1);
     for (i, c) in int.chars().enumerate() {
         if i > 0 && (int.len() - i) % 3 == 0 {
-            grouped.push(',');
+            out.push(',');
         }
-        grouped.push(c);
+        out.push(c);
     }
-    if frac.is_empty() {
-        format!("{sign}{grouped}")
-    } else {
-        format!("{sign}{grouped}.{frac}")
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(frac);
     }
 }
 
-fn si_suffix(value: f64) -> String {
+fn si_suffix(out: &mut String, value: f64) {
     const SUFFIXES: [&str; 5] = ["", "k", "M", "B", "T"];
 
-    let sign = if value < 0.0 { "-" } else { "" };
     let mut magnitude = value.abs();
     let mut step = 0;
     while magnitude >= 1000.0 && step + 1 < SUFFIXES.len() {
@@ -323,7 +412,8 @@ fn si_suffix(value: f64) -> String {
         step += 1;
     }
     if step == 0 {
-        return fixed(value, 0, false);
+        fixed(out, value, 0, false);
+        return;
     }
 
     // Re-check after rounding: 9.999 carries to 10.0, and 999.999 into the next suffix.
@@ -338,12 +428,11 @@ fn si_suffix(value: f64) -> String {
         precision = significant_precision(rounded);
     }
 
-    format!(
-        "{sign}{:.*}{}",
-        usize::from(precision),
-        rounded,
-        SUFFIXES[step]
-    )
+    if value < 0.0 {
+        out.push('-');
+    }
+    fixed(out, rounded, usize::from(precision), false);
+    out.push_str(SUFFIXES[step]);
 }
 
 fn digits_before_point(value: f64) -> u8 {
@@ -729,7 +818,66 @@ mod tests {
     }
 
     #[test]
+    fn numbers_print_as_the_standard_library_prints_them() {
+        let mut values = vec![0.0, f64::MIN_POSITIVE, 5e-324, 1e300, f64::MAX];
+        // Both sides of each limit in `scaled`, and of each power of ten with its rounding.
+        for power in -30..=60 {
+            values.push(2f64.powi(power));
+        }
+        for power in -5..=18 {
+            let ten = 10f64.powi(power);
+            values.extend([ten, ten * 0.5, ten * 0.9995, ten * 0.99995]);
+        }
+        // Exact ties: odd numbers over 2, 4, 8 and 16.
+        for odd in (1..4000).step_by(2) {
+            for shift in 1..=4 {
+                values.push(f64::from(odd) / f64::from(1 << shift));
+            }
+        }
+        // Telemetry arrives as f32, and a transform can turn it into any f64.
+        let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..2_000 {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            #[allow(clippy::cast_possible_truncation)] // any bits will do
+            values.push(f64::from(f32::from_bits(random as u32)));
+            #[allow(clippy::cast_precision_loss)]
+            values.push((random >> 34) as f64 / 1000.0);
+            values.push(f64::from_bits(random));
+        }
+        for value in values.into_iter().filter(|value| value.is_finite()) {
+            for value in [value, value.next_up(), value.next_down(), -value] {
+                for precision in 0..=4 {
+                    for group in [false, true] {
+                        let (mut ours, mut std) = (String::new(), String::new());
+                        fixed(&mut ours, value, precision, group);
+                        fixed_std(&mut std, value, precision, group);
+                        assert_eq!(ours, std, "{value:?} with {precision} decimals");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn format_into_appends() {
+        let mut out = String::from("SPD ");
+        format_into(&mut out, def("speed"), Value::F32(42.34), Surface::Title);
+        assert_eq!(out, "SPD 152.4 km/h");
+        // A key swaps in the short form of its own text only.
+        out.push(' ');
+        format_into(&mut out, def("breathable"), Value::Bool(true), Surface::Key);
+        assert_eq!(out, "SPD 152.4 km/h AIR OK");
+    }
+
+    #[test]
     fn to_fixed_rounds_an_exact_tie_up_like_javascript() {
+        let to_fixed = |value, digits| {
+            let mut out = String::new();
+            super::to_fixed(&mut out, value, digits);
+            out
+        };
         assert_eq!(to_fixed(2.5, 0), "3");
         assert_eq!(to_fixed(998.5, 0), "999");
         assert_eq!(to_fixed(1.25, 1), "1.3");

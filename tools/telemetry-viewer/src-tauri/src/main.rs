@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 
 use grpc::{GrpcClient, LatestFrame, SharedGrpcClient};
-use types::{JsRpcError, JsTelemetryFrame, JsTriggerResult, JsTriggerableAction};
+use types::{JsRpcError, JsTriggerResult, JsTriggerableAction};
 
 static CONSOLE_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -106,8 +106,10 @@ fn get_field_catalog() -> Vec<catalog::JsFieldDef> {
 
 // Taking the frame means each frame reaches the frontend at most once.
 #[tauri::command]
-fn get_latest_frame(state: tauri::State<'_, LatestFrame>) -> Option<JsTelemetryFrame> {
-    grpc::lock_frame(state.inner()).take()
+fn get_latest_frame(state: tauri::State<'_, LatestFrame>) -> tauri::ipc::Response {
+    // The frame is JSON already. A plain String would reach the frontend as a quoted JSON string.
+    let frame = grpc::lock_frame(state.inner()).take();
+    tauri::ipc::Response::new(frame.unwrap_or_else(|| "null".to_string()))
 }
 
 #[tauri::command]
@@ -139,7 +141,7 @@ fn toggle_console() -> bool {
 fn main() {
     tauri::Builder::default()
         .manage(Arc::new(Mutex::new(GrpcClient::new())) as SharedGrpcClient)
-        .manage(Arc::new(std::sync::Mutex::new(None::<JsTelemetryFrame>)) as LatestFrame)
+        .manage(Arc::new(std::sync::Mutex::new(None::<String>)) as LatestFrame)
         .manage(AutoConnect(parse_autoconnect()))
         .invoke_handler(tauri::generate_handler![connect, disconnect, get_latest_frame, toggle_console, get_autoconnect, list_triggerable_actions, trigger_game_action, get_field_catalog])
         .run(tauri::generate_context!())
